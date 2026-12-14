@@ -213,8 +213,10 @@ table.t th,table.t td{border-bottom:1px solid #e7e5e4;padding:4px 6px;text-align
  </div>
  <div class="card">
   <h2>トラブル用</h2>
-  <div class="row"><button class="btn sub" id="a-reset" type="button">タイマーを0に戻す</button><span id="a-resetmsg" class="err" style="margin:0"></span></div>
-  <p class="note">ほぼ使いません。送信データ（順位）は消えません。リハーサルのデータは Firebase の画面から submissions を削除してください。</p>
+  <div class="row"><button class="btn sub" id="a-reset" type="button">タイマーだけ0に戻す</button><span id="a-resetmsg" class="err" style="margin:0"></span></div>
+  <p class="note">ほぼ使いません。送信データ（順位）は消えません。</p>
+  <div class="row" style="margin-top:14px"><button class="btn" id="a-wipe" type="button">テストデータを全部消して最初からやり直す</button><span id="a-wipemsg" class="err" style="margin:0"></span></div>
+  <p class="note">送信データを全部なかったことにして、受付中・タイマー待機に戻します（秒数と正解の設定は残ります）。参加者の画面も、自動で入力画面に戻ります。リハーサルの後に1回押してください。</p>
  </div>
  <div id="a-msg" class="err"></div>
 </div>
@@ -229,7 +231,7 @@ table.t th,table.t td{border-bottom:1px solid #e7e5e4;padding:4px 6px;text-align
 const DB_URL = "https://predai-x-mas-default-rtdb.firebaseio.com";
 
 const TABLES = 54, PER = 2, ROUNDS = TABLES / PER;
-const DEFAULT_CTL = {run:"idle", r0:0, t0:0, pausedAt:0, swap:40, pick:10, closed:false, accepted:"クリスマス,Christmas,Xmas"};
+const DEFAULT_CTL = {epoch:1, run:"idle", r0:0, t0:0, pausedAt:0, swap:40, pick:10, closed:false, accepted:"クリスマス,Christmas,Xmas"};
 
 /* ====== データ層 ====== */
 const REST = {
@@ -252,7 +254,7 @@ const LOCAL = {
     v=fix(JSON.parse(JSON.stringify(v)));
     if(ks[0]==="submissions"){
       if(d.control && d.control.closed){ const e=new Error("denied"); e.denied=true; throw e; }
-      if(d.submissions && d.submissions[ks[1]]){ const e=new Error("denied"); e.denied=true; throw e; }
+      if(d.submissions && d.submissions[ks[1]] && d.submissions[ks[1]][ks[2]]){ const e=new Error("denied"); e.denied=true; throw e; }
     }
     let o=d; ks.forEach((k,i)=>{ if(i===ks.length-1) o[k]=v; else { o[k]=o[k]||{}; o=o[k]; } });
     this.save(d); return v;
@@ -331,9 +333,14 @@ const ESC = s => String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&
 let ok = false;
 async function poll(){
   try{
-    const [c, s] = await Promise.all([DB.read("control"), DB.read("submissions")]);
+    const c = await DB.read("control");
     ctl = Object.assign({}, DEFAULT_CTL, c||{});
+    const s = await DB.read("submissions/e"+ctl.epoch);
     subs = normSubs(s);
+    if(me && me.epoch!==ctl.epoch){   // リセットされた：最初の画面に戻す
+      me=null; try{ localStorage.removeItem("xmas-me"); }catch(e){}
+      if(view!=="form"){ rankTable=null; showView("form"); }
+    }
     ok = true; $("conn").textContent = DEMO ? "" : "● 接続中";
   }catch(e){ ok=false; $("conn").textContent = "通信を再試行しています…"; }
   render();
@@ -394,8 +401,9 @@ $("m-ok").addEventListener("click", async ()=>{
   if(sending) return; sending=true; $("m-ok").disabled=true; $("m-err").textContent="送信中…";
   const t=$("f-table").value, n=$("f-name").value.trim(), a=$("f-ans").value.trim();
   try{
-    await DB.write("submissions/"+t, {name:n, answer:a, ts:{".sv":"timestamp"}});
-    me={table:+t, name:n}; try{ localStorage.setItem("xmas-me",JSON.stringify(me)); }catch(e){}
+    if(!ok) throw new Error("offline");
+    await DB.write("submissions/e"+ctl.epoch+"/"+t, {name:n, answer:a, ts:{".sv":"timestamp"}});
+    me={table:+t, name:n, epoch:ctl.epoch}; try{ localStorage.setItem("xmas-me",JSON.stringify(me)); }catch(e){}
     $("modal").hidden=true; showView("done"); poll();
   }catch(e){
     $("m-ok").disabled=false;
@@ -512,6 +520,12 @@ $("a-reset").addEventListener("click", ()=>{
   if(now()-resetArm>5000){ resetArm=now(); $("a-resetmsg").textContent="本当に0に戻しますか？もう一度押すと戻します（5秒以内）"; return; }
   resetArm=0; $("a-resetmsg").textContent=""; save({run:"idle", r0:0, t0:0, pausedAt:0});
 });
+let wipeArm=0;
+$("a-wipe").addEventListener("click", ()=>{
+  if(now()-wipeArm>5000){ wipeArm=now(); $("a-wipemsg").textContent="本当に全部消しますか？もう一度押すと消します（5秒以内）"; return; }
+  wipeArm=0; $("a-wipemsg").textContent="";
+  save({epoch:(ctl.epoch||1)+1, run:"idle", r0:0, t0:0, pausedAt:0, closed:false}).then(ok=>{ if(ok) $("a-wipemsg").textContent="消しました。受付からやり直せます。"; });
+});
 let adminInit=false;
 function renderAdmin(){
   const tl=timeline(ctl,now());
@@ -539,7 +553,7 @@ window.addEventListener("hashchange", ()=>{ adminInit=false; render(); });
 /* ====== 起動 ====== */
 buildSelects(); buildSnow();
 if(DEMO) $("demo").hidden=false;
-if(me){ view="done"; $("v-form").hidden=true; $("v-done").hidden=false; }
+if(me && me.epoch){ view="done"; $("v-form").hidden=true; $("v-done").hidden=false; } else { me=null; }
 syncClock().then(()=>{ setInterval(syncClock, 5*60*1000); });
 poll();
 setInterval(poll, 2000);
